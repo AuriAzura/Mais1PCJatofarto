@@ -30,31 +30,52 @@ jobs:
           $username = "Tuga"
 
           if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
-            throw "Configure RDP_PASSWORD nos GitHub Secrets."
+            throw "RDP_PASSWORD não foi configurada nos GitHub Secrets."
+          }
+
+          if ($env:RDP_PASSWORD.Length -lt 14) {
+            throw "A palavra-passe precisa de pelo menos 14 caracteres."
           }
 
           $securePass = ConvertTo-SecureString `
             $env:RDP_PASSWORD -AsPlainText -Force
 
-          if (-not (Get-LocalUser -Name $username -ErrorAction SilentlyContinue)) {
-            New-LocalUser -Name $username `
-              -Password $securePass `
-              -AccountNeverExpires
+          $existingUser = Get-LocalUser -Name $username `
+            -ErrorAction SilentlyContinue
 
-            Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username
+          if ($existingUser) {
+            Set-LocalUser -Name $username -Password $securePass
+          }
+          else {
+            New-LocalUser `
+              -Name $username `
+              -Password $securePass `
+              -Description "Cloud RDP User" `
+              -AccountNeverExpires
           }
 
-      - name: Check Disk Space
+          Add-LocalGroupMember `
+            -Group "Remote Desktop Users" `
+            -Member $username `
+            -ErrorAction SilentlyContinue
+
+      - name: Check Available Storage
         shell: pwsh
         run: |
-          Get-PSDrive C |
-            Format-Table Name, Used, Free
+          Write-Host "=== DISCO C ==="
+
+          Get-Volume -DriveLetter C |
+            Format-List DriveLetter, FileSystem, Size, SizeRemaining
+
+          Write-Host "=== TODOS OS DISCOS ==="
 
           Get-Disk |
             Format-Table Number, FriendlyName, Size
 
           $disk = Get-Volume -DriveLetter C
-          Write-Host "Available disk: $([math]::Round($disk.SizeRemaining / 1GB, 2)) GB"
+
+          Write-Host "Total: $([math]::Round($disk.Size / 1GB, 2)) GB"
+          Write-Host "Livre: $([math]::Round($disk.SizeRemaining / 1GB, 2)) GB"
 
       - name: Install Tailscale
         shell: pwsh
@@ -76,7 +97,7 @@ jobs:
           TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
-            throw "Configure TAILSCALE_AUTH_KEY."
+            throw "TAILSCALE_AUTH_KEY não foi configurada."
           }
 
           & "$env:ProgramFiles\Tailscale\tailscale.exe" up `
@@ -91,21 +112,34 @@ jobs:
           }
 
           if (-not $ip) {
-            throw "Tailscale IP unavailable."
+            throw "Não foi possível obter o IP do Tailscale."
           }
 
           "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
 
-      - name: Show Connection Information
+      - name: Verify RDP
         shell: pwsh
         run: |
-          Write-Host "PC: $env:TAILSCALE_IP"
-          Write-Host "Username: Tuga"
-          Write-Host "RDP port: 3389"
+          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
 
-      - name: Keep Runner Active
+          $result = Test-NetConnection `
+            -ComputerName $env:TAILSCALE_IP `
+            -Port 3389
+
+          if (-not $result.TcpTestSucceeded) {
+            throw "A ligação RDP falhou."
+          }
+
+          Write-Host "RDP TCP connection successful!"
+
+      - name: Maintain Connection
         shell: pwsh
         run: |
+          Write-Host "=== TUGA CLOUD ==="
+          Write-Host "Address: $env:TAILSCALE_IP"
+          Write-Host "Username: Tuga"
+          Write-Host "Port: 3389"
+
           while ($true) {
             Write-Host "Tuga Cloud active: $(Get-Date)"
             Start-Sleep -Seconds 300
